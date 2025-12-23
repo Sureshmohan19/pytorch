@@ -1,8 +1,9 @@
+#include "hip/hip_runtime.h"
 #include <torch/csrc/distributed/c10d/symm_mem/nccl_dev_cap.hpp>
 
 #ifdef NCCL_HAS_SYMMEM_SUPPORT
 
-#include <vector_types.h>
+#include <hip/hip_vector_types.h>
 #include <torch/csrc/distributed/c10d/GroupRegistry.hpp>
 #include <torch/csrc/distributed/c10d/NCCLUtils.hpp>
 #include <torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp>
@@ -13,9 +14,9 @@
 #include <torch/csrc/distributed/c10d/symm_mem/nccl_devcomm_manager.hpp>
 
 #include <ATen/ceil_div.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDACachingAllocator.h>
-#include <c10/cuda/CUDAGuard.h>
+#include <ATen/hip/HIPContext.h>
+#include <ATen/hip/impl/HIPCachingAllocatorMasqueradingAsCUDA.h>
+#include <ATen/hip/impl/HIPGuardImplMasqueradingAsCUDA.h>
 #include <c10/util/error.h>
 
 namespace c10d {
@@ -38,7 +39,7 @@ struct NCCLAllocation {
     if (is_finalizing()) {
       return;
     }
-    c10::cuda::CUDAGuard guard(device_idx);
+    c10::hip::HIPGuardMasqueradingAsCUDA guard(device_idx);
     ncclResult_t res = ncclMemFree(ptr);
     if (res != ncclSuccess) {
         LOG(WARNING) << "ncclMemFree failed in NCCLAllocation dtor: "
@@ -77,7 +78,7 @@ class NCCLSymmetricMemory : public SymmetricMemory {
   {
     // For logging only
     static int exchanged_n_times = 0;
-    c10::cuda::CUDAGuard guard(allocation->device_idx);
+    c10::hip::HIPGuardMasqueradingAsCUDA guard(allocation->device_idx);
 
     auto global_rank = get_group_info("0").rank;
     GroupInfo& group_info = get_group_info(group_name);
@@ -104,29 +105,29 @@ class NCCLSymmetricMemory : public SymmetricMemory {
 #ifdef NCCL_HAS_SYMMEM_DEVICE_SUPPORT
     const size_t arr_size = sizeof(void*) * world_size_;
     buffers_dev_ = reinterpret_cast<void**>(
-        c10::cuda::CUDACachingAllocator::raw_alloc(arr_size));
+        c10::hip::HIPCachingAllocatorMasqueradingAsCUDA::raw_alloc(arr_size));
     signal_pads_dev_ = reinterpret_cast<void**>(
-        c10::cuda::CUDACachingAllocator::raw_alloc(arr_size));
+        c10::hip::HIPCachingAllocatorMasqueradingAsCUDA::raw_alloc(arr_size));
     buffers_.resize(world_size_);
     signal_pads_.resize(world_size_);
 
-    int threads = std::min(128, world_size_);
-    auto stream = at::cuda::getCurrentCUDAStream();
+    int threads = ::min(128, world_size_);
+    auto stream = at::hip::getCurrentHIPStreamMasqueradingAsCUDA();
     build_ptr_dev<<<1, threads, 0, stream>>>(buffer_handle, 0, buffers_dev_, world_size_);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    C10_HIP_KERNEL_LAUNCH_CHECK();
     build_ptr_dev<<<1, threads, 0, stream>>>(signal_handle, 0, signal_pads_dev_, world_size_);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    C10_CUDA_CHECK(cudaStreamSynchronize(stream));
-    C10_CUDA_CHECK(cudaMemcpy(
+    C10_HIP_KERNEL_LAUNCH_CHECK();
+    C10_HIP_CHECK(hipStreamSynchronize(stream));
+    C10_HIP_CHECK(hipMemcpy(
       buffers_.data(),  // dst (host)
       buffers_dev_,  // src (device)
       arr_size,
-      cudaMemcpyDeviceToHost));
-    C10_CUDA_CHECK(cudaMemcpy(
+      hipMemcpyDeviceToHost));
+    C10_HIP_CHECK(hipMemcpy(
       signal_pads_.data(),  // dst (host)
       signal_pads_dev_,  // src (device)
       arr_size,
-      cudaMemcpyDeviceToHost));
+      hipMemcpyDeviceToHost));
 #endif
   }
 
@@ -231,7 +232,7 @@ class NCCLSymmetricMemoryAllocator : public SymmetricMemoryAllocator {
 
     auto group_info = get_group_info("0");
     auto store = group_info.store;
-    c10::cuda::CUDAGuard guard(device_idx);
+    c10::hip::HIPGuardMasqueradingAsCUDA guard(device_idx);
     // TODO: we might need to use a roundup or mempool for mem allocation.
     void* ptr;
     C10D_NCCL_CHECK(ncclMemAlloc(&ptr, size), "ncclMemAlloc");
@@ -270,7 +271,7 @@ class NCCLSymmetricMemoryAllocator : public SymmetricMemoryAllocator {
 
     auto group = resolve_process_group(group_name.value());
     auto& alloc = it->second;
-    c10::cuda::CUDAGuard guard(alloc->device_idx);
+    c10::hip::HIPGuardMasqueradingAsCUDA guard(alloc->device_idx);
     ncclWindow_t handle;
     ncclWindow_t signal_handle;
 

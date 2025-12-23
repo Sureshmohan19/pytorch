@@ -1,5 +1,6 @@
-#include <c10/cuda/CUDAGuard.h>
-#include <ATen/native/cuda/MemoryAccess.cuh>
+#include "hip/hip_runtime.h"
+#include <ATen/hip/impl/HIPGuardImplMasqueradingAsCUDA.h>
+#include <ATen/native/hip/MemoryAccess.cuh>
 #include <torch/csrc/distributed/c10d/symm_mem/nccl_dev_cap.hpp>
 #include <torch/csrc/distributed/c10d/symm_mem/nccl_extension.cuh>
 #include <torch/csrc/distributed/c10d/symm_mem/SymmetricMemory.hpp>
@@ -166,16 +167,16 @@ void nccl_put(at::Tensor& tensor, const int64_t peer) {
   auto symm_mem = c10d::symmetric_memory::rendezvous(tensor, "0");
   int threads = THREADS_PER_BLOCK;
   int blocks  = (tensor.numel() + threads - 1) / threads;
-  c10::cuda::CUDAGuard guard(tensor.device());
+  c10::hip::HIPGuardMasqueradingAsCUDA guard(tensor.device());
   size_t nbytes = tensor.numel() * c10::elementSize(tensor.scalar_type());
 
-  lsa_put_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  lsa_put_kernel<<<blocks, threads, 0, at::hip::getCurrentHIPStreamMasqueradingAsCUDA()>>>(
     symm_mem->get_buffer_ptrs_dev(),
     peer,
     0,
     tensor.data_ptr(),
     nbytes);
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  C10_HIP_KERNEL_LAUNCH_CHECK();
 #else
   TORCH_CHECK(false, "NCCL symmetric memory is not supported. Requires NCCL >= 2.28.9");
 #endif
@@ -183,15 +184,15 @@ void nccl_put(at::Tensor& tensor, const int64_t peer) {
 
 void nccl_wait_for_signal(at::Tensor& sigpad, int64_t signal) {
 #ifdef NCCL_HAS_SYMMEM_SUPPORT
-  c10::cuda::CUDAGuard guard(sigpad.device());
-  auto stream = at::cuda::getCurrentCUDAStream();
+  c10::hip::HIPGuardMasqueradingAsCUDA guard(sigpad.device());
+  auto stream = at::hip::getCurrentHIPStreamMasqueradingAsCUDA();
   auto symm_mem = c10d::symmetric_memory::rendezvous(sigpad, "0");
   int cur_rank = symm_mem->get_rank();
   nccl_wait_for_signal_kernel<<<1, THREADS_PER_BLOCK, 0, stream>>>(
     symm_mem->get_signal_pad_ptrs_dev(),
     cur_rank,
     signal);
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  C10_HIP_KERNEL_LAUNCH_CHECK();
 #else
   TORCH_CHECK(false, "NCCL symmetric memory is not supported. Requires NCCL >= 2.28.9");
 #endif
@@ -206,7 +207,7 @@ void nccl_put_with_signal(at::Tensor& tensor, int64_t signal, int64_t peer) {
   auto symm_mem = c10d::symmetric_memory::rendezvous(tensor, "0");
   int threads = THREADS_PER_BLOCK;
   int blocks = (tensor.numel() + threads - 1) / threads;
-  c10::cuda::CUDAGuard guard(tensor.device());
+  c10::hip::HIPGuardMasqueradingAsCUDA guard(tensor.device());
   auto opts = at::TensorOptions()
     .dtype(at::kInt)
     .device(tensor.device());  // e.g. at::kCUDA, specific index
@@ -215,7 +216,7 @@ void nccl_put_with_signal(at::Tensor& tensor, int64_t signal, int64_t peer) {
     reinterpret_cast<unsigned int*>(blocks_done.data_ptr<int>());
   size_t nbytes = tensor.numel() * c10::elementSize(tensor.scalar_type());
 
-  lsa_put_signal_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  lsa_put_signal_kernel<<<blocks, threads, 0, at::hip::getCurrentHIPStreamMasqueradingAsCUDA()>>>(
     symm_mem->get_buffer_ptrs_dev(),
     symm_mem->get_signal_pad_ptrs_dev(),
     peer,
@@ -224,7 +225,7 @@ void nccl_put_with_signal(at::Tensor& tensor, int64_t signal, int64_t peer) {
     nbytes,
     blocks_done_dev,
     signal);
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  C10_HIP_KERNEL_LAUNCH_CHECK();
 #else
   TORCH_CHECK(false, "NCCL symmetric memory is not supported. Requires NCCL >= 2.28.9");
 #endif
@@ -255,18 +256,18 @@ void nccl_get(at::Tensor& tensor, const int64_t peer) {
       "get op currently supports contiguous tensors only");
   // TODO: rendezvous should remember the group name
   auto symm_mem = c10d::symmetric_memory::rendezvous(tensor, "0");
-  c10::cuda::CUDAGuard guard(tensor.device());
+  c10::hip::HIPGuardMasqueradingAsCUDA guard(tensor.device());
   int threads = THREADS_PER_BLOCK;
   int blocks  = (tensor.numel() + threads - 1) / threads;
   size_t nbytes = tensor.numel() * c10::elementSize(tensor.scalar_type());
 
-  lsa_get_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  lsa_get_kernel<<<blocks, threads, 0, at::hip::getCurrentHIPStreamMasqueradingAsCUDA()>>>(
     symm_mem->get_buffer_ptrs_dev(),
     peer,
     0,
     tensor.data_ptr(),
     nbytes);
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  C10_HIP_KERNEL_LAUNCH_CHECK();
 #else
   TORCH_CHECK(false, "NCCL symmetric memory is not supported. Requires NCCL >= 2.28.9");
 #endif
